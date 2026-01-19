@@ -48,4 +48,8 @@ Depends on your setup. See instructions for your specific environment. Works wit
 
 ## License
 
-unknown
+MIT
+
+## Author
+
+Markus Thomas
