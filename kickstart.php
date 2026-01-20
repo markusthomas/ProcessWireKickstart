@@ -7,7 +7,7 @@
  *
  * @author Markus Thomas
  * @license MIT
- * @version 1.0.1
+ * @version 1.0.2
  *
  */
 
@@ -75,6 +75,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'extract_dir_err' => 'Extracted directory not found.',
             'extract_ok' => 'ProcessWire extracted successfully.',
             'delete_fail' => 'Could not delete file: ',
+            'invalid_url' => 'Invalid URL provided.',
+            'upload_err' => 'File upload failed.',
+            'profile_ok' => 'Site profile installed successfully.',
+            'profile_extract_fail' => 'Could not extract profile.',
+            'profile_move_fail' => 'Could not move profile folder.',
         ],
         'de' => [
             'invalid_branch' => 'Ungültiger Branch ausgewählt.',
@@ -90,6 +95,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'extract_dir_err' => 'Entpacktes Verzeichnis nicht gefunden.',
             'extract_ok' => 'ProcessWire erfolgreich entpackt.',
             'delete_fail' => 'Konnte Datei nicht löschen: ',
+            'invalid_url' => 'Ungültige URL angegeben.',
+            'upload_err' => 'Datei-Upload fehlgeschlagen.',
+            'profile_ok' => 'Site-Profil erfolgreich installiert.',
+            'profile_extract_fail' => 'Konnte Profil nicht entpacken.',
+            'profile_move_fail' => 'Konnte Profil-Ordner nicht verschieben.',
         ],
         'es' => [
             'invalid_branch' => 'Rama seleccionada inválida.',
@@ -105,6 +115,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'extract_dir_err' => 'Directorio extraído no encontrado.',
             'extract_ok' => 'ProcessWire extraído con éxito.',
             'delete_fail' => 'No se pudo eliminar el archivo: ',
+            'invalid_url' => 'URL inválida.',
+            'upload_err' => 'Carga de archivo fallida.',
+            'profile_ok' => 'Perfil del sitio instalado con éxito.',
+            'profile_extract_fail' => 'No se pudo extraer el perfil.',
+            'profile_move_fail' => 'No se pudo mover la carpeta del perfil.',
         ],
         'fr' => [
             'invalid_branch' => 'Branche sélectionnée invalide.',
@@ -120,6 +135,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'extract_dir_err' => 'Répertoire extrait introuvable.',
             'extract_ok' => 'ProcessWire extrait avec succès.',
             'delete_fail' => 'Impossible de supprimer le fichier : ',
+            'invalid_url' => 'URL invalide.',
+            'upload_err' => 'Échec du téléchargement du fichier.',
+            'profile_ok' => 'Profil de site installé avec succès.',
+            'profile_extract_fail' => 'Impossible d\'extraire le profil.',
+            'profile_move_fail' => 'Impossible de déplacer le dossier du profil.',
         ],
     ];
 
@@ -285,7 +305,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $response['success'] = true;
             $response['message'] = $msg('download_ok');
-            $response['step'] = 'extract';
+            $response['next_step'] = 'extract';
         }
 
         // --- STEP 2: EXTRACT & INSTALL ---
@@ -355,7 +375,114 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $response['success'] = true;
             $response['message'] = $msg('extract_ok');
-            $response['step'] = 'done';
+            $response['next_step'] = 'profile_select'; // Go to profile selection instead of done
+        }
+
+        // --- STEP 3: PROFILE DOWNLOAD ---
+        elseif ($action === 'download_profile') {
+            $url = $_POST['url'] ?? '';
+            if (!filter_var($url, FILTER_VALIDATE_URL)) {
+                throw new Exception($msg('invalid_url'));
+            }
+
+            $zipFile = __DIR__ . "/profile.zip";
+            $fp = fopen($zipFile, 'w+');
+            if ($fp === false)
+                throw new Exception($msg('file_open_err', $zipFile));
+
+            $ch = curl_init($url);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 300);
+            curl_setopt($ch, CURLOPT_FILE, $fp);
+            curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+            curl_setopt($ch, CURLOPT_USERAGENT, 'ProcessWire-Loader-Script');
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+
+            if (!curl_exec($ch)) {
+                throw new Exception($msg('curl_err') . curl_error($ch));
+            }
+            curl_close($ch);
+            fclose($fp);
+
+            if (!file_exists($zipFile) || filesize($zipFile) < 1000) {
+                throw new Exception($msg('download_fail'));
+            }
+
+            $response['success'] = true;
+            $response['next_step'] = 'extract_profile';
+        }
+
+        // --- STEP 3: PROFILE UPLOAD ---
+        elseif ($action === 'upload_profile') {
+            if (!isset($_FILES['file']) || $_FILES['file']['error'] !== UPLOAD_ERR_OK) {
+                throw new Exception($msg('upload_err'));
+            }
+
+            $zipFile = __DIR__ . "/profile.zip";
+            if (!move_uploaded_file($_FILES['file']['tmp_name'], $zipFile)) {
+                throw new Exception($msg('move_fail', 'uploaded file'));
+            }
+
+            $response['success'] = true;
+            $response['next_step'] = 'extract_profile';
+        }
+
+        // --- STEP 4: EXTRACT PROFILE ---
+        elseif ($action === 'extract_profile') {
+            $zipFile = __DIR__ . "/profile.zip";
+            if (!file_exists($zipFile))
+                throw new Exception($msg('zip_not_found'));
+
+            $zip = new ZipArchive;
+            if ($zip->open($zipFile) === TRUE) {
+                $tempDir = __DIR__ . '/temp_profile_' . time();
+                if (!mkdir($tempDir))
+                    throw new Exception($msg('profile_extract_fail'));
+
+                $zip->extractTo($tempDir);
+                $zip->close();
+
+                // Analyze structure
+                $items = array_diff(scandir($tempDir), ['.', '..']);
+                $items = array_values($items);
+
+                $source = $tempDir;
+                $destName = 'site-profile';
+
+                // If single directory, check name
+                if (count($items) === 1 && is_dir($tempDir . '/' . $items[0])) {
+                    $dirName = $items[0];
+                    if (strpos($dirName, 'site-') === 0) {
+                        $destName = $dirName;
+                    } else {
+                        $destName = 'site-' . $dirName;
+                    }
+                    $source = $tempDir . '/' . $items[0];
+                }
+
+                // Avoid collision
+                if (file_exists(__DIR__ . '/' . $destName)) {
+                    $destName .= '-' . time();
+                }
+
+                if (!rename($source, __DIR__ . '/' . $destName)) {
+                    throw new Exception($msg('profile_move_fail'));
+                }
+
+                // Cleanup temp
+                // Simple recursive delete for tempDir leftovers
+                $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($tempDir, RecursiveDirectoryIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
+                foreach ($files as $fileinfo) {
+                    $fileinfo->isDir() ? rmdir($fileinfo->getRealPath()) : unlink($fileinfo->getRealPath());
+                }
+                rmdir($tempDir);
+                @unlink($zipFile);
+
+                $response['success'] = true;
+                $response['message'] = $msg('profile_ok');
+                $response['next_step'] = 'done';
+            } else {
+                throw new Exception($msg('unzip_fail'));
+            }
         }
 
         // --- ACTION: CLEANUP ---
@@ -555,6 +682,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </button>
             </div>
 
+            <!-- STEP: PROFILE SELECTION -->
+            <div x-show="step === 'profile_select'" x-transition:enter="transition ease-out duration-300" x-transition:enter-start="opacity-0 translate-y-4" x-transition:enter-end="opacity-100 translate-y-0">
+                <h2 class="mb-2 text-2xl font-bold text-gray-800" x-text="t('profile_title')">Site Profile</h2>
+                <p class="mb-6 text-gray-600" x-text="t('profile_desc')">Install a site profile (optional).</p>
+
+                <!-- Tabs -->
+                <div class="flex mb-4 border-b">
+                    <button @click="profileTab = 'url'" :class="{'border-blue-500 text-blue-600': profileTab === 'url', 'border-transparent text-gray-500 hover:text-gray-700': profileTab !== 'url'}" class="px-4 py-2 font-medium border-b-2 focus:outline-none">URL</button>
+                    <button @click="profileTab = 'upload'" :class="{'border-blue-500 text-blue-600': profileTab === 'upload', 'border-transparent text-gray-500 hover:text-gray-700': profileTab !== 'upload'}" class="px-4 py-2 font-medium border-b-2 focus:outline-none">Upload</button>
+                </div>
+
+                <!-- URL Input -->
+                <div x-show="profileTab === 'url'" class="mb-6">
+                    <label class="block mb-2 text-sm font-bold text-gray-700" x-text="t('profile_url_label')">Profile URL (ZIP)</label>
+                    <input type="text" x-model="profileUrl" placeholder="https://example.com/site-profile.zip" class="w-full px-3 py-2 leading-tight text-gray-700 border rounded shadow appearance-none focus:outline-none focus:shadow-outline">
+                    <button @click="downloadProfile()" class="w-full mt-4 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded transition duration-200" x-text="t('btn_download_profile')">
+                        Download & Install
+                    </button>
+                </div>
+
+                <!-- File Upload -->
+                <div x-show="profileTab === 'upload'" class="mb-6">
+                    <label class="block mb-2 text-sm font-bold text-gray-700" x-text="t('profile_file_label')">Upload ZIP</label>
+                    <div class="flex items-center justify-center w-full">
+                        <label class="flex flex-col items-center justify-center w-full h-32 border-2 border-gray-300 border-dashed rounded-lg cursor-pointer bg-gray-50 hover:bg-gray-100">
+                            <div class="flex flex-col items-center justify-center pt-5 pb-6">
+                                <svg class="w-8 h-8 mb-4 text-gray-500" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 20 16">
+                                    <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 13h3a3 3 0 0 0 0-6h-.025A5.56 5.56 0 0 0 16 6.5 5.5 5.5 0 0 0 5.207 5.021C5.137 5.017 5.071 5 5 5a4 4 0 0 0 0 8h2.167M10 15V6m0 0L8 8m2-2 2 2" />
+                                </svg>
+                                <p class="mb-2 text-sm text-gray-500"><span class="font-semibold" x-text="profileFile ? profileFile.name : t('click_to_upload')">Click to upload</span></p>
+                            </div>
+                            <input type="file" class="hidden" @change="profileFile = $event.target.files[0]" accept=".zip" />
+                        </label>
+                    </div>
+                    <button @click="uploadProfile()" :disabled="!profileFile" :class="{'opacity-50 cursor-not-allowed': !profileFile}" class="w-full mt-4 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded transition duration-200" x-text="t('btn_upload_profile')">
+                        Upload & Install
+                    </button>
+                </div>
+
+                <div class="text-center">
+                    <button @click="skipProfile()" class="text-gray-500 underline hover:text-gray-700" x-text="t('btn_skip')">Skip this step</button>
+                </div>
+            </div>
+
             <!-- STEP 2: PROCESSING (Download/Extract) -->
             <div x-show="step === 'processing'" class="py-8 text-center">
                 <div class="relative w-16 h-16 mx-auto mb-4">
@@ -605,6 +776,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 fileList: [],
                 tags: [],
                 selectedTag: '',
+                profileTab: 'url',
+                profileUrl: '',
+                profileFile: null,
                 lang: initialLang,
                 error: null,
                 statusTitle: '',
@@ -643,7 +817,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         overwrite_title: 'Directory not empty',
                         overwrite_msg: 'This directory contains files that might be overwritten. Do you want to proceed?',
                         btn_overwrite: 'Proceed',
-                        btn_cancel: 'Cancel'
+                        btn_cancel: 'Cancel',
+                        profile_title: 'Site Profile',
+                        profile_desc: 'Install a site profile (optional).',
+                        profile_url_label: 'Profile URL (ZIP)',
+                        profile_file_label: 'Upload ZIP',
+                        btn_download_profile: 'Download & Install',
+                        btn_upload_profile: 'Upload & Install',
+                        btn_skip: 'Skip this step',
+                        click_to_upload: 'Click to upload ZIP'
                     },
                     de: {
                         title: 'ProcessWire',
@@ -677,7 +859,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         overwrite_title: 'Verzeichnis nicht leer',
                         overwrite_msg: 'Dieses Verzeichnis enthält Dateien, die überschrieben werden könnten. Möchten Sie fortfahren?',
                         btn_overwrite: 'Fortfahren',
-                        btn_cancel: 'Abbrechen'
+                        btn_cancel: 'Abbrechen',
+                        profile_title: 'Site Profil',
+                        profile_desc: 'Ein Site-Profil installieren (optional).',
+                        profile_url_label: 'Profil URL (ZIP)',
+                        profile_file_label: 'ZIP hochladen',
+                        btn_download_profile: 'Herunterladen & Installieren',
+                        btn_upload_profile: 'Hochladen & Installieren',
+                        btn_skip: 'Diesen Schritt überspringen',
+                        click_to_upload: 'Klicken zum Hochladen'
                     },
                     es: {
                         title: 'ProcessWire',
@@ -711,7 +901,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         overwrite_title: 'Directorio no vacío',
                         overwrite_msg: 'Este directorio contiene archivos que podrían ser sobrescritos. ¿Desea continuar?',
                         btn_overwrite: 'Continuar',
-                        btn_cancel: 'Cancelar'
+                        btn_cancel: 'Cancelar',
+                        profile_title: 'Perfil del sitio',
+                        profile_desc: 'Instalar un perfil del sitio (opcional).',
+                        profile_url_label: 'URL del perfil (ZIP)',
+                        profile_file_label: 'Subir ZIP',
+                        btn_download_profile: 'Descargar e Instalar',
+                        btn_upload_profile: 'Subir e Instalar',
+                        btn_skip: 'Omitir este paso',
+                        click_to_upload: 'Clic para subir'
                     },
                     fr: {
                         title: 'ProcessWire',
@@ -745,7 +943,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         overwrite_title: 'Répertoire non vide',
                         overwrite_msg: 'Ce répertoire contient des fichiers qui pourraient être écrasés. Voulez-vous continuer ?',
                         btn_overwrite: 'Continuer',
-                        btn_cancel: 'Annuler'
+                        btn_cancel: 'Annuler',
+                        profile_title: 'Profil de site',
+                        profile_desc: 'Installer un profil de site (optionnel).',
+                        profile_url_label: 'URL du profil (ZIP)',
+                        profile_file_label: 'Téléverser ZIP',
+                        btn_download_profile: 'Télécharger et Installer',
+                        btn_upload_profile: 'Téléverser et Installer',
+                        btn_skip: 'Passer cette étape',
+                        click_to_upload: 'Cliquer pour téléverser'
                     }
                 },
 
@@ -819,6 +1025,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     this.request('extract');
                 },
 
+                skipProfile() {
+                    this.finish();
+                },
+
+                downloadProfile() {
+                    if (!this.profileUrl) return;
+                    this.step = 'processing';
+                    this.statusTitle = this.t('status_dl');
+                    this.statusMessage = 'Downloading Profile...';
+
+                    anime({ targets: '.progress-bar', width: '50%', easing: 'easeInOutQuad', duration: 2000 });
+
+                    const formData = new FormData();
+                    formData.append('action', 'download_profile');
+                    formData.append('url', this.profileUrl);
+                    formData.append('lang', this.lang);
+                    this.sendRequest(formData);
+                },
+
+                uploadProfile() {
+                    if (!this.profileFile) return;
+                    this.step = 'processing';
+                    this.statusTitle = 'Uploading...';
+                    this.statusMessage = 'Uploading Profile...';
+
+                    anime({ targets: '.progress-bar', width: '50%', easing: 'easeInOutQuad', duration: 2000 });
+
+                    const formData = new FormData();
+                    formData.append('action', 'upload_profile');
+                    formData.append('file', this.profileFile);
+                    formData.append('lang', this.lang);
+                    this.sendRequest(formData);
+                },
+
+                extractProfile() {
+                    this.statusTitle = this.t('status_ex');
+                    this.request('extract_profile');
+                },
+
                 fetchVersions() {
                     const formData = new FormData();
                     formData.append('action', 'check_versions');
@@ -875,6 +1120,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     formData.append('branch', this.branch);
                     formData.append('lang', this.lang); // Send selected lang to backend
 
+                    this.sendRequest(formData);
+                },
+
+                sendRequest(formData) {
                     fetch(window.location.href, {
                         method: 'POST',
                         body: formData
@@ -885,9 +1134,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         })
                         .then(data => {
                             if (data.success) {
-                                if (data.step === 'extract') {
+                                if (data.next_step === 'extract') {
                                     this.handleExtract();
-                                } else if (data.step === 'done') {
+                                } else if (data.next_step === 'profile_select') {
+                                    this.step = 'profile_select';
+                                } else if (data.next_step === 'extract_profile') {
+                                    this.extractProfile();
+                                } else if (data.next_step === 'done') {
                                     this.finish();
                                 }
                             } else {
